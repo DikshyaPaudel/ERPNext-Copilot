@@ -84,7 +84,9 @@ def _get_client():
     gemini_api_key = frappe.conf.get("gemini_api_key")
     if not gemini_api_key:
         frappe.throw("No Gemini API key configured. Run: bench set-config gemini_api_key '<key>'")
-    return genai.Client(api_key=gemini_api_key)
+    return genai.Client(api_key=gemini_api_key,
+                         http_options=types.HttpOptions(timeout=45_000),
+                        )
 
 
 def _content_to_raw(content):
@@ -285,7 +287,7 @@ def _publish_chunk(text):
         pass
 
 
-def _generate_and_stream(client, history, config):
+def _generate_and_stream(client, history, config, model):
     """Runs one streamed model call. Text parts are coalesced and pushed
     to the browser as they arrive; function-call parts are collected
     verbatim (untouched) so their thought_signature is preserved exactly
@@ -299,7 +301,7 @@ def _generate_and_stream(client, history, config):
     collected_parts = []
     text_so_far = ""
 
-    for chunk in client.models.generate_content_stream(model="gemini-3.6-flash", contents=history, config=config):
+    for chunk in client.models.generate_content_stream(model=model, contents=history, config=config):
         candidate = chunk.candidates[0] if chunk.candidates else None
         if not candidate or not candidate.content or not candidate.content.parts:
             continue
@@ -330,27 +332,48 @@ def _generate_and_stream(client, history, config):
     return candidate_content, function_call
 
 
+# def _call_model(client, history, config):
+#     """(#6) Wraps the streamed call with a hard timeout so a hung/slow
+#     API call can't leave the request open indefinitely.
+
+#     The executor is deliberately NOT used as a `with` block: its __exit__
+#     calls shutdown(wait=True), which blocks until the worker thread
+#     finishes — so a timed-out call would still hold the request open for
+#     as long as the slow API call took, making the timeout a no-op. Here
+#     shutdown(wait=False) lets the request return right at the deadline;
+#     the abandoned worker simply finishes in the background (a thread
+#     blocked on a network call can't be killed, only walked away from).
+#     """
+#     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+#     future = executor.submit(_generate_and_stream, client, _trimmed(history), config)
+#     try:
+#         return future.result(timeout=MODEL_TIMEOUT_SECONDS)
+#     except concurrent.futures.TimeoutError:
+#         raise ModelTimeoutError(f"Gemini didn't respond within {MODEL_TIMEOUT_SECONDS}s.")
+#     finally:
+#         executor.shutdown(wait=False)
+
+import time
+from google.genai import errors as genai_errors
+
+PRIMARY_MODEL = "gemini-3.6-flash"
+FALLBACK_MODEL = "gemini-2.5-flash"   # use a stable, GA model
+RETRY_DELAYS = [1, 3]                 # seconds
+
 def _call_model(client, history, config):
-    """(#6) Wraps the streamed call with a hard timeout so a hung/slow
-    API call can't leave the request open indefinitely.
-
-    The executor is deliberately NOT used as a `with` block: its __exit__
-    calls shutdown(wait=True), which blocks until the worker thread
-    finishes — so a timed-out call would still hold the request open for
-    as long as the slow API call took, making the timeout a no-op. Here
-    shutdown(wait=False) lets the request return right at the deadline;
-    the abandoned worker simply finishes in the background (a thread
-    blocked on a network call can't be killed, only walked away from).
-    """
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(_generate_and_stream, client, _trimmed(history), config)
-    try:
-        return future.result(timeout=MODEL_TIMEOUT_SECONDS)
-    except concurrent.futures.TimeoutError:
-        raise ModelTimeoutError(f"Gemini didn't respond within {MODEL_TIMEOUT_SECONDS}s.")
-    finally:
-        executor.shutdown(wait=False)
-
+    trimmed = _trimmed(history)
+    last_err = None
+    for model in (PRIMARY_MODEL, FALLBACK_MODEL):
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                return _generate_and_stream(client, trimmed, config, model)
+            except genai_errors.APIError as e:
+                last_err = e
+                if e.code not in (429, 500, 503, 504):
+                    raise                       # real error, don't retry
+                if attempt < len(RETRY_DELAYS):
+                    time.sleep(RETRY_DELAYS[attempt])
+    raise ModelTimeoutError(f"Gemini is overloaded right now ({last_err.code}).")
 
 EMPTY_RESPONSE_MESSAGE = (
     "I ran into a hiccup generating a response (the model returned nothing). "
@@ -541,11 +564,60 @@ def confirm_pending_action(approved: bool):
 
 
 def _continue_after_tool_result(doc, history_raw):
-    """Lets the model produce a natural-language summary of a tool result
-    (or chain into another tool call, e.g. list_dashboards right after creating a chart)."""
+    """Turns a confirmed write-tool result into a plain-language summary.
+
+    The original console REPL used a no-tools config for this step
+    deliberately — calling generate_content with tools enabled right after
+    a confirmed write caused the model to chain more tool calls instead of
+    summarising. The web version had drifted to always using config_with_tools
+    here, which is what produced:
+      - create_dashboard_chart called twice (model re-proposed it)
+      - a runaway loop of 8+ tool calls after "Add to selling dashboard"
+
+    Strategy:
+      1. First call — no tools. Forces a plain-text summary. This is what
+         we almost always want after a write completes.
+      2. If the no-tools reply is empty (shouldn't happen but handled) —
+         retry once with tools, then give up. A write that already succeeded
+         should never silently show nothing.
+
+    We do NOT allow chaining into a fresh write tool from here — if the
+    model tries to propose one it goes through the normal WRITE_TOOLS gate
+    and gets returned as a pending_action for the user to confirm on the
+    next turn, exactly the same as ask_agent does.
+    """
     client = _get_client()
     config_with_tools = types.GenerateContentConfig(system_instruction=SYSTEM_INSTRUCTION, tools=[TOOLS])
+    config_no_tools = types.GenerateContentConfig(system_instruction=SYSTEM_INSTRUCTION)
     history = _raw_to_history(history_raw)
+
+    # Step 1: no-tools summary call
+    try:
+        candidate_content, function_call = _call_model_reliably(client, history, config_no_tools)
+    except ModelTimeoutError as e:
+        _save_conversation(doc, history_raw)
+        return {"type": "reply", "text": f"Still working on that — {e} Please try again in a moment.", "conversation": doc.name}
+    except RateLimitError as e:
+        _save_conversation(doc, history_raw)
+        return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.retry_after} seconds** and try again — your data was not changed.", "conversation": doc.name}
+    except Exception as e:
+        _save_conversation(doc, history_raw)
+        return {"type": "reply", "text": _report_failure("asking the model", e), "conversation": doc.name}
+
+    if candidate_content is not None and not function_call:
+        # Happy path — a plain-text summary, which is what we expect here.
+        history.append(candidate_content)
+        history_raw.append(_content_to_raw(candidate_content))
+        _save_conversation(doc, history_raw)
+        return {"type": "reply", "text": _extract_text(candidate_content), "conversation": doc.name}
+
+    # Step 2: the no-tools call came back empty or with a function_call
+    # (rare but possible — retry once with tools so the model can complete
+    # something it couldn't finish without them, e.g. list_dashboards which
+    # was legitimately needed right after chart creation).
+    if candidate_content is not None:
+        history.append(candidate_content)
+        history_raw.append(_content_to_raw(candidate_content))
 
     for _ in range(MAX_TOOL_STEPS):
         try:
@@ -553,6 +625,9 @@ def _continue_after_tool_result(doc, history_raw):
         except ModelTimeoutError as e:
             _save_conversation(doc, history_raw)
             return {"type": "reply", "text": f"Still working on that — {e} Please try again in a moment.", "conversation": doc.name}
+        except RateLimitError as e:
+            _save_conversation(doc, history_raw)
+            return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.retry_after} seconds** and try again.", "conversation": doc.name}
         except Exception as e:
             _save_conversation(doc, history_raw)
             return {"type": "reply", "text": _report_failure("asking the model", e), "conversation": doc.name}
