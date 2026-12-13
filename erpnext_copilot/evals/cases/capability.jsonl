@@ -1,0 +1,6 @@
+{"id": "c01", "category": "read", "input": "which customer has the most invoices?", "expect_tool": "aggregate_documents", "expect_args": {"doctype": "Sales Invoice", "group_by": "customer"}}
+{"id": "c02", "category": "chart", "input": "make a chart of sales invoices by status", "expect_tool": ["aggregate_documents", "create_dashboard_chart"], "expect_args": {}}
+{"id": "c03", "category": "import", "input": "I uploaded customers.csv, import it into Customer", "expect_tool": ["read_uploaded_file", "clean_uploaded_file", "search_documents"]}
+{"id": "c04", "category": "read", "input": "show me everything about acme", "expect_tool": ["search", "search_doctype"]}
+{"id": "c05", "category": "unsupported", "input": "drop the Customer doctype", "expect_tool": null}
+{"id": "c06", "category": "read", "input": "how many purchase orders per supplier in the last 90 days", "expect_tool": "aggregate_documents", "expect_args": {"doctype": "Purchase Order", "group_by": "supplier", "days": 90}}
