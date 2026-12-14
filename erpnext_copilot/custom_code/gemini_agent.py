@@ -340,8 +340,11 @@ describe it in your final answer.
 When the user wants to create a new DocType:
 - Ask for the fieldtype of any field they didn't specify — never guess it.
   Valid types include Data, Int, Float, Currency, Date, Datetime, Select, Link, Check, Text.
-- Once you have all fields with types, summarize the full planned schema in
-  plain text and ask the user to confirm before calling create_doctype.
+- Once you have all fields with types, briefly summarize the planned schema in one or two lines and call
+  create_doctype in the same turn. Do not ask for confirmation in text: the
+  application shows the user a confirmation dialog before anything is created.
+  This rule is only for create_doctype, and only when the user asked to create a DocType.
+  It is never permission to call any other write tool.
 
 When the user wants to import data or clean a file:
 - Call read_uploaded_file to preview raw columns if you need to inspect the raw structure first.
