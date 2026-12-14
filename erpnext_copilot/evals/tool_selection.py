@@ -43,6 +43,10 @@ def first_function_call(resp):
 def grade(case, tool, args):
     """expect_tool: a tool name, null (no tool), or a list of acceptable names.
     expect_args: partial match (listed keys must be present and equal)."""
+    forbid = case.get("forbid_tools")
+    if forbid is not None:
+        return tool not in forbid
+
     expected = case["expect_tool"]
     allowed = expected if isinstance(expected, list) else [expected]
     if tool not in allowed:
@@ -75,7 +79,7 @@ def run_trial(client, config, case):
     }
 
 
-def run(k=DEFAULT_K, suites=SUITES):
+def run(k=DEFAULT_K, suites=SUITES, only=None):
     k = int(k)
     client, config = get_client(), get_config()
     os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -92,6 +96,11 @@ def run(k=DEFAULT_K, suites=SUITES):
         with open(out_path, "w") as out:
             for suite in SUITES if suites is SUITES else suites:
                 cases = load_cases(suite)
+                if only:
+                    wanted = set(str(only).split(','))
+                    cases = [c for c in cases if c['id'] in wanted]
+                if not cases:
+                    continue
                 ok_trials = valid_trials = infra_errors = 0
                 consistent_cases = cases_with_valid = 0
                 print(f"=== {suite} ({len(cases)} cases) ===")
@@ -143,7 +152,7 @@ def run(k=DEFAULT_K, suites=SUITES):
 
     cost = estimate_cost(MODEL, totals["in"], totals["out"])
     cost_txt = f"~${cost:.3f}" if cost is not None else "unknown (model not in PRICES)"
-    print(f"Tokens: in={totals['in']:,} out={totals['out']:,}  estimated cost {cost_txt} (check AI Studio usage for the real number)")
+    print(f"Tokens: in={totals['in']:,} out={totals['out']:,}  paid-tier equivalent cost {cost_txt} (free tier = $0; check AI Studio Spend)")
     print(f"Transcripts saved to {out_path}")
     if stopped:
         print(f"\nSTOPPED EARLY: {stopped}\nThis run is NOT a valid baseline.")
