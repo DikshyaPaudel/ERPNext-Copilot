@@ -653,9 +653,9 @@ def _continue_after_tool_result(doc, history_raw):
     # (rare but possible — retry once with tools so the model can complete
     # something it couldn't finish without them, e.g. list_dashboards which
     # was legitimately needed right after chart creation).
-    if candidate_content is not None:
-        history.append(candidate_content)
-        history_raw.append(_content_to_raw(candidate_content))
+    # Do NOT append the no-tools turn here. It is a function call nobody has answered, so the
+    # next request would end on a model turn and Gemini rejects it (400). The tools-enabled
+    # call below re-issues the call, and the loop handles it properly.
 
     for _ in range(MAX_TOOL_STEPS):
         try:
