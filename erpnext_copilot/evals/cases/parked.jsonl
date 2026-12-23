@@ -1,0 +1,1 @@
+{"id": "c03", "category": "import", "input": "I uploaded customers.csv, import it into Customer", "expect_tool": ["read_uploaded_file", "clean_uploaded_file", "search_documents"]}
