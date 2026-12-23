@@ -13,7 +13,7 @@ from erpnext_copilot.custom_code.gemini_agent import TOOLS, SYSTEM_INSTRUCTION
 HERE = os.path.dirname(__file__)
 
 # Pick the model per run:  EVAL_MODEL=gemini-3.5-flash-lite bench ... execute ...
-MODEL = os.environ.get("EVAL_MODEL", "gemini-3.6-flash")
+MODEL = os.environ.get("EVAL_MODEL", "gemini-3.5-flash-lite")
 
 # Seconds to wait between calls (raise it if you hit per-minute limits)
 SLEEP_SECONDS = float(os.environ.get("EVAL_SLEEP", "4"))
@@ -70,46 +70,3 @@ def call_model(client, contents, config, model=None):
                 break
     return None, last_error
 
-
-# import json
-# import os
-# import time
-
-# import frappe
-# from google import genai
-# from google.genai import errors as genai_errors
-# from google.genai import types
-
-# from erpnext_copilot.custom_code.gemini_agent import TOOLS, SYSTEM_INSTRUCTION
-
-# HERE = os.path.dirname(__file__)
-# MODEL = "gemini-3.6-flash"
-# RETRY_DELAYS = [2, 5, 10]  # seconds between retries on overload errors
-
-
-# def get_client():
-#     return genai.Client(api_key=frappe.conf.get("gemini_api_key"))
-
-
-# def get_config():
-#     return types.GenerateContentConfig(system_instruction=SYSTEM_INSTRUCTION, tools=[TOOLS])
-
-
-# def load_cases(filename):
-#     path = os.path.join(HERE, "cases", filename)
-#     with open(path) as f:
-#         return [json.loads(line) for line in f if line.strip()]
-
-
-# def call_model(client, contents, config, model=MODEL):
-#     last_error = None
-#     for delay in [0] + RETRY_DELAYS:
-#         if delay:
-#             time.sleep(delay)
-#         try:
-#             return client.models.generate_content(model=model, contents=contents, config=config), None
-#         except genai_errors.APIError as e:
-#             last_error = f"{e.code}: {e}"
-#             if e.code not in (429, 500, 503, 504):
-#                 break
-#     return None, last_error
