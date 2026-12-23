@@ -360,6 +360,40 @@ PRIMARY_MODEL = "gemini-3.6-flash"
 FALLBACK_MODEL = "gemini-2.5-flash"   # use a stable, GA model
 RETRY_DELAYS = [1, 3]                 # seconds
 
+class RateLimitError(Exception):
+    """Gemini answered 429 (quota). retry_after is seconds, or None if Google did not say."""
+
+    def __init__(self, retry_after=None):
+        super().__init__("rate limited")
+        self.retry_after = retry_after
+
+    @property
+    def wait_text(self):
+        s = self.retry_after
+        if not s:
+            return "a little while"
+        if s < 90:
+            return f"{int(s)} seconds"
+        if s < 5400:
+            return f"about {round(s / 60)} minutes"
+        return f"about {round(s / 3600)} hours"
+
+
+def _retry_delay_seconds(err):
+    """Google's suggested wait from a 429 error (for example '73831s'), or None."""
+    import re
+    details = getattr(err, "details", None)
+    if isinstance(details, dict):
+        info = details.get("error", details)
+        for item in (info.get("details") or []) if isinstance(info, dict) else []:
+            delay = item.get("retryDelay") if isinstance(item, dict) else None
+            m = re.match(r"([\d.]+)s", str(delay)) if delay else None
+            if m:
+                return float(m.group(1))
+    m = re.search(r"retryDelay['\"]?\s*:\s*['\"]?([\d.]+)s", str(err))
+    return float(m.group(1)) if m else None
+
+
 def _call_model(client, history, config):
     trimmed = _trimmed(history)
     last_err = None
@@ -371,8 +405,12 @@ def _call_model(client, history, config):
                 last_err = e
                 if e.code not in (429, 500, 503, 504):
                     raise                       # real error, don't retry
+                if e.code == 429 and "PerDay" in str(e):
+                    break                       # daily quota: waiting seconds cannot help, try the fallback model
                 if attempt < len(RETRY_DELAYS):
                     time.sleep(RETRY_DELAYS[attempt])
+    if last_err is not None and last_err.code == 429:
+        raise RateLimitError(_retry_delay_seconds(last_err))
     raise ModelTimeoutError(f"Gemini is overloaded right now ({last_err.code}).")
 
 EMPTY_RESPONSE_MESSAGE = (
@@ -599,7 +637,7 @@ def _continue_after_tool_result(doc, history_raw):
         return {"type": "reply", "text": f"Still working on that — {e} Please try again in a moment.", "conversation": doc.name}
     except RateLimitError as e:
         _save_conversation(doc, history_raw)
-        return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.retry_after} seconds** and try again — your data was not changed.", "conversation": doc.name}
+        return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.wait_text}** and try again — your data was not changed.", "conversation": doc.name}
     except Exception as e:
         _save_conversation(doc, history_raw)
         return {"type": "reply", "text": _report_failure("asking the model", e), "conversation": doc.name}
@@ -627,7 +665,7 @@ def _continue_after_tool_result(doc, history_raw):
             return {"type": "reply", "text": f"Still working on that — {e} Please try again in a moment.", "conversation": doc.name}
         except RateLimitError as e:
             _save_conversation(doc, history_raw)
-            return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.retry_after} seconds** and try again.", "conversation": doc.name}
+            return {"type": "reply", "text": f"⏳ Rate limit hit. Please wait **{e.wait_text}** and try again.", "conversation": doc.name}
         except Exception as e:
             _save_conversation(doc, history_raw)
             return {"type": "reply", "text": _report_failure("asking the model", e), "conversation": doc.name}
